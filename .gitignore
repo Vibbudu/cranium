@@ -1,0 +1,18 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+
+# Runtime data, logs, and databases
+cranium-data/
+*.db
+*.log
+*.pdb
+
+# Agent / editor / OS temporary files
+.agents/
+.claude/
+.gemini/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

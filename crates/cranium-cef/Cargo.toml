@@ -1,0 +1,9 @@
+[package]
+name = "cranium-cef"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cranium-core = { path = "../cranium-core" }
+cef.workspace = true
+windows-sys.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "cranium-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+rusqlite.workspace = true
+directories.workspace = true
