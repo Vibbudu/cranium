@@ -112,7 +112,7 @@ fn main() {
 
     let native_options = eframe::NativeOptions {
         renderer: Renderer::Wgpu,
-        multisampling: 4,
+        multisampling: 0,
         viewport,
         ..Default::default()
     };

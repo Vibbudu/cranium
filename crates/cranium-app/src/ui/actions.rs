@@ -130,8 +130,27 @@ pub enum UiAction {
     ToggleReaderMode,
     TogglePictureInPicture,
     ToggleDevTools,
+    PrintPage,
+    TogglePrivateMode,
     SetZoomDelta(f64),
     ResetZoom,
+    RespondJsDialog {
+        id: u64,
+        success: bool,
+        input: String,
+    },
+    RespondPermission {
+        id: u64,
+        allow: bool,
+        is_media: bool,
+        permissions_mask: u32,
+        origin: String,
+        remember: bool,
+    },
+    RevokeSitePermission {
+        origin: String,
+        permission: String,
+    },
 
     FindQuery {
         query: String,

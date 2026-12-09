@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -9,6 +9,23 @@ use cef::*;
 use cranium_core::DownloadState;
 
 use crate::adblock::should_block_url;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsDialogKind {
+    Alert,
+    Confirm,
+    Prompt,
+    BeforeUnload,
+}
+
+#[derive(Debug, Clone)]
+pub enum ContextCommand {
+    OpenLinkNewTab(String),
+    OpenLinkSplitView(String),
+    InspectElement { x: i32, y: i32 },
+    ViewSource(String),
+    Print,
+}
 
 #[derive(Debug, Clone)]
 pub enum CefEvent {
@@ -27,6 +44,20 @@ pub enum CefEvent {
     AddressChanged {
         tab_id: String,
         url: String,
+    },
+    FaviconUrls {
+        tab_id: String,
+        urls: Vec<String>,
+    },
+    StatusMessage {
+        tab_id: String,
+        text: String,
+    },
+    LoadError {
+        tab_id: String,
+        error_code: i32,
+        error_text: String,
+        failed_url: String,
     },
     LoadingStateChanged {
         tab_id: String,
@@ -60,6 +91,25 @@ pub enum CefEvent {
         state: DownloadState,
         is_paused: bool,
     },
+    JsDialogRequest {
+        id: u64,
+        tab_id: String,
+        origin_url: String,
+        kind: JsDialogKind,
+        message: String,
+        default_prompt: String,
+    },
+    PermissionPrompt {
+        id: u64,
+        tab_id: String,
+        origin_url: String,
+        permissions_mask: u32,
+        is_media: bool,
+    },
+    ContextMenuCommand {
+        tab_id: String,
+        cmd: ContextCommand,
+    },
     PageShortcut {
         action: PageShortcutAction,
     },
@@ -84,6 +134,9 @@ pub enum PageShortcutAction {
     Back,
     Forward,
     DevTools,
+    Print,
+    ViewSource,
+    TogglePrivate,
     NextTab,
     PrevTab,
     ZoomIn,
@@ -101,6 +154,10 @@ pub struct SharedCefState {
     pub browser_to_tab: Arc<Mutex<HashMap<i32, String>>>,
     pub created_browsers: Arc<Mutex<HashMap<String, Browser>>>,
     pub download_callbacks: Arc<Mutex<HashMap<u32, DownloadItemCallback>>>,
+    pub js_dialog_callbacks: Arc<Mutex<HashMap<u64, JsdialogCallback>>>,
+    pub permission_callbacks: Arc<Mutex<HashMap<u64, PermissionPromptCallback>>>,
+    pub media_callbacks: Arc<Mutex<HashMap<u64, MediaAccessCallback>>>,
+    pub next_dialog_id: Arc<AtomicU64>,
     pub ad_block_enabled: Arc<AtomicBool>,
     pub downloads_dir: PathBuf,
     pub repaint_cb: Arc<Mutex<Option<RepaintCallback>>>,
@@ -208,6 +265,18 @@ wrap_client! {
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
             Some(CraniumKeyboardHandler::new(self.state.clone()))
+        }
+
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(CraniumContextMenuHandler::new(self.state.clone()))
+        }
+
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(CraniumJsdialogHandler::new(self.state.clone()))
+        }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(CraniumPermissionHandler::new(self.state.clone()))
         }
     }
 }
@@ -334,6 +403,46 @@ wrap_display_handler! {
             }
         }
 
+        fn on_favicon_urlchange(
+            &self,
+            browser: Option<&mut Browser>,
+            icon_urls: Option<&mut CefStringList>,
+        ) {
+            let Some(tab_id) = self.state.tab_id_for(browser) else {
+                return;
+            };
+            let Some(list) = icon_urls else {
+                return;
+            };
+            let raw: *mut sys::_cef_string_list_t = list.into();
+            if raw.is_null() {
+                return;
+            }
+            let count = unsafe { sys::cef_string_list_size(raw) };
+            let mut urls = Vec::with_capacity(count);
+            for i in 0..count {
+                let mut val: sys::cef_string_t = unsafe { std::mem::zeroed() };
+                if unsafe { sys::cef_string_list_value(raw, i, &mut val) } > 0 {
+                    let s = CefString::from(&val as *const _).to_string();
+                    if !s.is_empty() {
+                        urls.push(s);
+                    }
+                }
+            }
+            if !urls.is_empty() {
+                let _ = self.state.tx.send(CefEvent::FaviconUrls { tab_id, urls });
+                self.state.trigger_repaint();
+            }
+        }
+
+        fn on_status_message(&self, browser: Option<&mut Browser>, value: Option<&CefString>) {
+            if let Some(tab_id) = self.state.tab_id_for(browser) {
+                let text = value.map(CefString::to_string).unwrap_or_default();
+                let _ = self.state.tx.send(CefEvent::StatusMessage { tab_id, text });
+                self.state.trigger_repaint();
+            }
+        }
+
         fn on_loading_progress_change(&self, browser: Option<&mut Browser>, progress: f64) {
             if let Some(tab_id) = self.state.tab_id_for(browser) {
                 let _ = self.state.tx.send(CefEvent::LoadingProgress {
@@ -422,6 +531,32 @@ console.debug('__cranium_swipe:'+Math.round(e.deltaX*1.35)+':'+Math.round(e.delt
                     let url = CefString::from("cranium://swipe-hook");
                     frame.execute_java_script(Some(&js), Some(&url), 0);
                 }
+            }
+        }
+
+        fn on_load_error(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            error_code: Errorcode,
+            error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
+        ) {
+            if error_code == Errorcode::ABORTED {
+                return;
+            }
+            let is_main = frame.map(|f| f.is_main() != 0).unwrap_or(true);
+            if !is_main {
+                return;
+            }
+            if let Some(tab_id) = self.state.tab_id_for(browser) {
+                let _ = self.state.tx.send(CefEvent::LoadError {
+                    tab_id,
+                    error_code: error_code.get_raw(),
+                    error_text: error_text.map(CefString::to_string).unwrap_or_default(),
+                    failed_url: failed_url.map(CefString::to_string).unwrap_or_default(),
+                });
+                self.state.trigger_repaint();
             }
         }
     }
@@ -653,6 +788,9 @@ wrap_keyboard_handler! {
 
             let action = match (ctrl, shift, alt, vk) {
                 (false, false, false, 0x7B) | (true, true, false, 0x49) => Some(PageShortcutAction::DevTools), // F12 or Ctrl+Shift+I
+                (true, false, false, 0x50) => Some(PageShortcutAction::Print),        // Ctrl+P
+                (true, false, false, 0x55) => Some(PageShortcutAction::ViewSource),   // Ctrl+U
+                (true, true, false, 0x4E) => Some(PageShortcutAction::TogglePrivate), // Ctrl+Shift+N
                 (true, false, false, 0x54) => Some(PageShortcutAction::CommandBar), // Ctrl+T
                 (true, false, false, 0x4C) => Some(PageShortcutAction::EditUrl),    // Ctrl+L
                 (true, false, false, 0x4B) => Some(PageShortcutAction::CommandBar), // Ctrl+K
@@ -690,6 +828,243 @@ wrap_keyboard_handler! {
                 return 1;
             }
             0
+        }
+    }
+}
+
+#[inline]
+fn ctx_id(offset: i32) -> i32 {
+    MenuId::USER_FIRST.get_raw() + offset
+}
+const CTX_OFF_OPEN_LINK_NEW_TAB: i32 = 1;
+const CTX_OFF_OPEN_LINK_SPLIT: i32 = 2;
+const CTX_OFF_INSPECT_ELEMENT: i32 = 3;
+
+wrap_context_menu_handler! {
+    struct CraniumContextMenuHandler {
+        state: SharedCefState,
+    }
+
+    impl ContextMenuHandler {
+        fn on_before_context_menu(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>,
+            model: Option<&mut MenuModel>,
+        ) {
+            let Some(model) = model else { return };
+            let link = params
+                .as_ref()
+                .map(|p| CefString::from(&p.link_url()).to_string())
+                .unwrap_or_default();
+            if !link.is_empty() {
+                model.add_separator();
+                let l1 = CefString::from("Open Link in New Tab");
+                model.add_item(ctx_id(CTX_OFF_OPEN_LINK_NEW_TAB), Some(&l1));
+                let l2 = CefString::from("Open Link in Split View");
+                model.add_item(ctx_id(CTX_OFF_OPEN_LINK_SPLIT), Some(&l2));
+            }
+            model.add_separator();
+            let l_src = CefString::from("View Page Source");
+            model.add_item(MenuId::VIEW_SOURCE.get_raw(), Some(&l_src));
+            let l_prt = CefString::from("Print…");
+            model.add_item(MenuId::PRINT.get_raw(), Some(&l_prt));
+            let l_insp = CefString::from("Inspect Element");
+            model.add_item(ctx_id(CTX_OFF_INSPECT_ELEMENT), Some(&l_insp));
+        }
+
+        fn on_context_menu_command(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>,
+            command_id: ::std::os::raw::c_int,
+            _event_flags: EventFlags,
+        ) -> ::std::os::raw::c_int {
+            let Some(tab_id) = self.state.tab_id_for(browser) else {
+                return 0;
+            };
+            let link = params
+                .as_ref()
+                .map(|p| CefString::from(&p.link_url()).to_string())
+                .unwrap_or_default();
+            let page_url = params
+                .as_ref()
+                .map(|p| CefString::from(&p.page_url()).to_string())
+                .unwrap_or_default();
+            let (x, y) = params
+                .as_ref()
+                .map(|p| (p.xcoord(), p.ycoord()))
+                .unwrap_or((0, 0));
+
+            let cmd = if command_id == ctx_id(CTX_OFF_OPEN_LINK_NEW_TAB) && !link.is_empty() {
+                Some(ContextCommand::OpenLinkNewTab(link))
+            } else if command_id == ctx_id(CTX_OFF_OPEN_LINK_SPLIT) && !link.is_empty() {
+                Some(ContextCommand::OpenLinkSplitView(link))
+            } else if command_id == MenuId::VIEW_SOURCE.get_raw() && !page_url.is_empty() {
+                Some(ContextCommand::ViewSource(page_url))
+            } else if command_id == MenuId::PRINT.get_raw() {
+                Some(ContextCommand::Print)
+            } else if command_id == ctx_id(CTX_OFF_INSPECT_ELEMENT) {
+                Some(ContextCommand::InspectElement { x, y })
+            } else {
+                None
+            };
+
+            if let Some(cmd) = cmd {
+                let _ = self.state.tx.send(CefEvent::ContextMenuCommand { tab_id, cmd });
+                self.state.trigger_repaint();
+                return 1;
+            }
+            0
+        }
+    }
+}
+
+wrap_jsdialog_handler! {
+    struct CraniumJsdialogHandler {
+        state: SharedCefState,
+    }
+
+    impl JsdialogHandler {
+        fn on_jsdialog(
+            &self,
+            browser: Option<&mut Browser>,
+            origin_url: Option<&CefString>,
+            dialog_type: JsdialogType,
+            message_text: Option<&CefString>,
+            default_prompt_text: Option<&CefString>,
+            callback: Option<&mut JsdialogCallback>,
+            suppress_message: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            let Some(tab_id) = self.state.tab_id_for(browser) else {
+                if let Some(sup) = suppress_message {
+                    *sup = 1;
+                }
+                return 0;
+            };
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let id = self.state.next_dialog_id.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut map) = self.state.js_dialog_callbacks.lock() {
+                map.insert(id, cb.clone());
+            }
+            let kind = match dialog_type {
+                JsdialogType::CONFIRM => JsDialogKind::Confirm,
+                JsdialogType::PROMPT => JsDialogKind::Prompt,
+                _ => JsDialogKind::Alert,
+            };
+            let _ = self.state.tx.send(CefEvent::JsDialogRequest {
+                id,
+                tab_id,
+                origin_url: origin_url.map(CefString::to_string).unwrap_or_default(),
+                kind,
+                message: message_text.map(CefString::to_string).unwrap_or_default(),
+                default_prompt: default_prompt_text.map(CefString::to_string).unwrap_or_default(),
+            });
+            self.state.trigger_repaint();
+            1
+        }
+
+        fn on_before_unload_dialog(
+            &self,
+            browser: Option<&mut Browser>,
+            message_text: Option<&CefString>,
+            _is_reload: ::std::os::raw::c_int,
+            callback: Option<&mut JsdialogCallback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(tab_id) = self.state.tab_id_for(browser) else {
+                return 0;
+            };
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let id = self.state.next_dialog_id.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut map) = self.state.js_dialog_callbacks.lock() {
+                map.insert(id, cb.clone());
+            }
+            let msg = message_text
+                .map(CefString::to_string)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Changes you made may not be saved.".to_string());
+            let _ = self.state.tx.send(CefEvent::JsDialogRequest {
+                id,
+                tab_id,
+                origin_url: String::new(),
+                kind: JsDialogKind::BeforeUnload,
+                message: msg,
+                default_prompt: String::new(),
+            });
+            self.state.trigger_repaint();
+            1
+        }
+    }
+}
+
+wrap_permission_handler! {
+    struct CraniumPermissionHandler {
+        state: SharedCefState,
+    }
+
+    impl PermissionHandler {
+        fn on_request_media_access_permission(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut MediaAccessCallback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(tab_id) = self.state.tab_id_for(browser) else {
+                return 0;
+            };
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let id = self.state.next_dialog_id.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut map) = self.state.media_callbacks.lock() {
+                map.insert(id, cb.clone());
+            }
+            let _ = self.state.tx.send(CefEvent::PermissionPrompt {
+                id,
+                tab_id,
+                origin_url: requesting_origin.map(CefString::to_string).unwrap_or_default(),
+                permissions_mask: requested_permissions,
+                is_media: true,
+            });
+            self.state.trigger_repaint();
+            1
+        }
+
+        fn on_show_permission_prompt(
+            &self,
+            browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(tab_id) = self.state.tab_id_for(browser) else {
+                return 0;
+            };
+            let Some(cb) = callback else {
+                return 0;
+            };
+            let id = self.state.next_dialog_id.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut map) = self.state.permission_callbacks.lock() {
+                map.insert(id, cb.clone());
+            }
+            let _ = self.state.tx.send(CefEvent::PermissionPrompt {
+                id,
+                tab_id,
+                origin_url: requesting_origin.map(CefString::to_string).unwrap_or_default(),
+                permissions_mask: requested_permissions,
+                is_media: false,
+            });
+            self.state.trigger_repaint();
+            1
         }
     }
 }

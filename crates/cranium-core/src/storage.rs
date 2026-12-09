@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use crate::models::{
     AddressBarPlacement, AppSettings, BookmarkEntry, DownloadItem, DownloadState, Folder,
-    HistoryEntry, PersistedWorkspace, Profile, SearchEngineId, SidebarSide, Space,
-    SplitOrientation, SslStatus, StartupMode, Tab, TabLayoutMode, TabSection, ThemeMode,
+    HistoryEntry, PersistedWorkspace, Profile, SearchEngineId, SidebarSide, SitePermissionRule,
+    Space, SplitOrientation, SslStatus, StartupMode, Tab, TabLayoutMode, TabSection, ThemeMode,
     VibrancyMaterial,
 };
 use crate::shortcuts::default_shortcuts;
@@ -57,6 +57,14 @@ impl StorageService {
                 title TEXT NOT NULL,
                 folder TEXT NOT NULL,
                 created_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS site_permissions (
+                origin TEXT NOT NULL,
+                permission TEXT NOT NULL,
+                allow INTEGER NOT NULL,
+                updated_ms INTEGER NOT NULL,
+                PRIMARY KEY (origin, permission)
             );
             ",
         )
@@ -417,5 +425,57 @@ impl StorageService {
         let _ = self
             .conn
             .execute("DELETE FROM bookmarks WHERE id = ?1", params![id]);
+    }
+
+    pub fn get_site_permission(&self, origin: &str, permission: &str) -> Option<bool> {
+        self.conn
+            .query_row(
+                "SELECT allow FROM site_permissions WHERE origin = ?1 AND permission = ?2",
+                params![origin, permission],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+            .map(|v| v != 0)
+    }
+
+    pub fn set_site_permission(&self, origin: &str, permission: &str, allow: bool) {
+        let _ = self.conn.execute(
+            "INSERT INTO site_permissions (origin, permission, allow, updated_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(origin, permission) DO UPDATE SET allow = excluded.allow, updated_ms = excluded.updated_ms",
+            params![origin, permission, if allow { 1 } else { 0 }, now_ms() as i64],
+        );
+    }
+
+    pub fn list_site_permissions(&self) -> Vec<SitePermissionRule> {
+        let mut stmt = match self.conn.prepare(
+            "SELECT origin, permission, allow, updated_ms FROM site_permissions ORDER BY updated_ms DESC",
+        ) {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        let rows = stmt.query_map([], |r| {
+            Ok(SitePermissionRule {
+                origin: r.get(0)?,
+                permission: r.get(1)?,
+                allow: r.get::<_, i64>(2)? != 0,
+                updated_ms: r.get::<_, i64>(3)? as u64,
+            })
+        });
+        match rows {
+            Ok(iter) => iter.filter_map(Result::ok).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn remove_site_permission(&self, origin: &str, permission: &str) {
+        let _ = self.conn.execute(
+            "DELETE FROM site_permissions WHERE origin = ?1 AND permission = ?2",
+            params![origin, permission],
+        );
+    }
+
+    pub fn clear_site_permissions(&self) {
+        let _ = self.conn.execute("DELETE FROM site_permissions", []);
     }
 }

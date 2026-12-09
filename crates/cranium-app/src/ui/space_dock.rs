@@ -1,11 +1,11 @@
 use cranium_core::{compute_space_dock_widths, get_space_theme, OverlayKind, Space};
-use egui::{Align2, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, Ui};
 
 use crate::ui::actions::UiAction;
 use crate::ui::icons::{
     draw_animated_download_icon, draw_icon, draw_icon_rotated, space_icon_kind, IconKind,
 };
-use crate::ui::theme::{font_medium, CraniumPalette};
+use crate::ui::theme::{font_medium, snap_px, snap_rect, CraniumPalette};
 
 /// Renders the active Space's quiet header inside the sidebar pane (`[Icon  Space Name  ▾  ···]`):
 /// - Clicking the Space name collapses/expands Pinned tabs for this Space.
@@ -48,26 +48,30 @@ pub fn draw_active_space_header(
             .rect_filled(row_r, CornerRadius::same(8), pal.hover_bg);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    let icon_x = snap_px(ui.ctx(), row_r.left() + 18.0);
+    let cy = snap_px(ui.ctx(), row_r.center().y);
     draw_icon(
         ui.painter(),
-        Pos2::new(row_r.left() + 18.0, row_r.center().y),
-        16.0,
+        Pos2::new(icon_x, cy),
+        15.0,
         space_icon_kind(&space.icon),
         icon_accent,
     );
     let name_galley = ui.painter().layout_no_wrap(
         space.name.clone(),
-        font_medium(13.0),
+        font_medium(12.8),
         pal.text_primary,
     );
+    let text_x = snap_px(ui.ctx(), row_r.left() + 34.0);
     let max_name_w = (main_r.width() - 56.0).max(24.0);
     let shown_name_w = name_galley.rect.width().min(max_name_w);
     let clip = Rect::from_min_max(
-        Pos2::new(row_r.left() + 34.0, row_r.top()),
-        Pos2::new(row_r.left() + 34.0 + shown_name_w + 2.0, row_r.bottom()),
+        Pos2::new(text_x, row_r.top()),
+        Pos2::new(text_x + shown_name_w + 2.0, row_r.bottom()),
     );
+    let text_y = snap_px(ui.ctx(), row_r.center().y - name_galley.rect.height() * 0.5);
     ui.painter().with_clip_rect(clip).galley(
-        Pos2::new(clip.left(), row_r.center().y - name_galley.rect.height() * 0.5),
+        Pos2::new(text_x, text_y),
         name_galley,
         pal.text_primary,
     );
@@ -249,7 +253,10 @@ pub fn draw_space_dock(
     for (idx, sp) in spaces.iter().enumerate() {
         let cw = widths.get(idx).copied().unwrap_or(34.0);
         let active = sp.id == active_space_id;
-        let cell_r = Rect::from_center_size(Pos2::new(x + cw * 0.5, cy), egui::vec2(cw.min(34.0), 34.0));
+        let cell_r = snap_rect(
+            ui.ctx(),
+            Rect::from_center_size(Pos2::new(x + cw * 0.5, cy), egui::vec2(cw.min(32.0), 32.0)),
+        );
         let resp = ui.interact(
             cell_r,
             ui.scope_id().with(("dock_space_btn", sp.id.as_str())),
@@ -264,13 +271,8 @@ pub fn draw_space_dock(
         };
 
         if active {
-            ui.painter().rect(
-                cell_r,
-                CornerRadius::same(8),
-                pal.bg_container_high,
-                Stroke::new(1.0, pal.hairline),
-                StrokeKind::Inside,
-            );
+            ui.painter()
+                .rect_filled(cell_r, CornerRadius::same(8), pal.bg_container_high);
         } else if hov {
             ui.painter()
                 .rect_filled(cell_r, CornerRadius::same(8), pal.hover_bg);
@@ -286,7 +288,7 @@ pub fn draw_space_dock(
             draw_icon(
                 ui.painter(),
                 cell_r.center(),
-                if active { 18.5 } else { 17.5 },
+                16.0,
                 space_icon_kind(&sp.icon),
                 if active {
                     sp_accent
@@ -296,6 +298,13 @@ pub fn draw_space_dock(
                     pal.text_secondary
                 },
             );
+            if active {
+                let bar_r = Rect::from_center_size(
+                    Pos2::new(cell_r.center().x, cell_r.bottom() + 2.5),
+                    egui::vec2(10.0, 2.5),
+                );
+                ui.painter().rect_filled(bar_r, CornerRadius::same(2), sp_accent);
+            }
         }
 
         if hov {

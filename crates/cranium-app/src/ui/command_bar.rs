@@ -10,7 +10,7 @@ use crate::favicons::FaviconCache;
 use crate::suggest::SuggestClient;
 use crate::ui::actions::UiAction;
 use crate::ui::icons::{draw_favicon_or_fallback, draw_icon, IconKind};
-use crate::ui::theme::{box_open_t, font_semibold, font_url, CraniumPalette};
+use crate::ui::theme::{box_open_t, font_semibold, font_url, snap_px, snap_rect, CraniumPalette};
 use crate::win32_chrome::{
     copy_text_to_clipboard, read_text_from_clipboard, take_host_edit_shortcuts, HostEditShortcut,
 };
@@ -406,19 +406,11 @@ pub fn draw_command_bar(
                                 state.selected_index = idx;
                             }
                             if selected {
+                                let sel_r = snap_rect(ui.ctx(), row_rect);
                                 ui.painter().rect_filled(
-                                    row_rect,
+                                    sel_r,
                                     CornerRadius::same(8),
                                     pal.bg_container_high,
-                                );
-                                let rail = Rect::from_center_size(
-                                    Pos2::new(row_rect.left() + 4.0, row_rect.center().y),
-                                    egui::vec2(2.5, 16.0),
-                                );
-                                ui.painter().rect_filled(
-                                    rail,
-                                    CornerRadius::same(2),
-                                    pal.accent,
                                 );
                             }
 
@@ -491,20 +483,24 @@ pub fn draw_command_bar(
                                 },
                             );
                             let title_w = title_galley.rect.width();
+                            let title_y = snap_px(
+                                ui.ctx(),
+                                row_rect.center().y - title_galley.rect.height() * 0.5,
+                            );
                             ui.painter().with_clip_rect(text_clip).galley(
-                                Pos2::new(text_clip.left(), row_rect.center().y - title_galley.rect.height() * 0.5),
+                                Pos2::new(snap_px(ui.ctx(), text_clip.left()), title_y),
                                 title_galley,
                                 pal.text_primary,
                             );
 
                             if !subtitle_short.is_empty() && subtitle_short != item.title {
-                                let sub_x = text_clip.left() + title_w + 8.0;
+                                let sub_x = snap_px(ui.ctx(), text_clip.left() + title_w + 8.0);
                                 if sub_x < text_clip.right() - 24.0 {
                                     ui.painter().with_clip_rect(text_clip).text(
-                                        Pos2::new(sub_x, row_rect.center().y),
+                                        Pos2::new(sub_x, snap_px(ui.ctx(), row_rect.center().y)),
                                         Align2::LEFT_CENTER,
                                         format!("·  {subtitle_short}"),
-                                        font_url(12.5),
+                                        font_url(12.8),
                                         pal.text_tertiary,
                                     );
                                 }

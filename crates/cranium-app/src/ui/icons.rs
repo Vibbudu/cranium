@@ -346,11 +346,11 @@ fn svg_inner(kind: IconKind) -> (&'static str, bool) {
 fn rasterize_lucide(kind: IconKind, logical_s: f32, tex_px: u32) -> Option<ColorImage> {
     let (inner, filled) = svg_inner(kind);
     let desired_stroke = if logical_s <= 13.5 {
-        1.25
-    } else if logical_s <= 16.5 {
-        1.35
-    } else {
         1.45
+    } else if logical_s <= 16.5 {
+        1.55
+    } else {
+        1.68
     };
     let stroke_w = format!("{:.2}", desired_stroke * (24.0 / logical_s.max(10.0)));
     let svg = if filled {
@@ -387,7 +387,7 @@ fn rasterize_lucide(kind: IconKind, logical_s: f32, tex_px: u32) -> Option<Color
                     sum_a += data[idx] as u32;
                 }
             }
-            let a = (sum_a / (ss * ss)).min(255) as u8;
+            let a = ((sum_a + 4) / (ss * ss)).min(255) as u8;
             rgba.push(255);
             rgba.push(255);
             rgba.push(255);
@@ -478,7 +478,7 @@ pub fn ensure_icon_atlas(ctx: &egui::Context) {
     LAST_ATLAS_PPP_X100.store(ppp_x100, std::sync::atomic::Ordering::Relaxed);
     let map = ICON_ATLAS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut guard) = map.lock() {
-        for &logical_s in &[14_u32, 15_u32, 16_u32, 17_u32] {
+        for &logical_s in &[12_u32, 14_u32, 15_u32, 16_u32, 18_u32, 20_u32] {
             let phys_px = ((logical_s as f32) * ppp).round().clamp(12.0, 96.0) as u32;
             for &kind in ALL_ICONS {
                 if !guard.contains_key(&(kind, phys_px)) {

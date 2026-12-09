@@ -29,6 +29,7 @@ pub fn draw_viewport_stage(
     active_space: Option<&Space>,
     active_tab: Option<&Tab>,
     visible_pane_tabs: &[&Tab],
+    error_tab_ids: &[String],
     bookmarks: &[BookmarkEntry],
     is_maximized: bool,
     is_fullscreen: bool,
@@ -52,7 +53,7 @@ pub fn draw_viewport_stage(
         for (idx, r) in layout.pane_rects.iter().enumerate() {
             let is_blank = visible_pane_tabs
                 .get(idx)
-                .map(|t| cranium_core::is_internal_page_url(&t.url))
+                .map(|t| cranium_core::is_internal_page_url(&t.url) || error_tab_ids.contains(&t.id))
                 .unwrap_or(true);
             if !is_blank {
                 let card = to_egui_rect(*r);

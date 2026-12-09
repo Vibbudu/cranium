@@ -4,10 +4,10 @@ use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind,
 use crate::favicons::FaviconCache;
 use crate::ui::actions::UiAction;
 use crate::ui::icons::{draw_favicon_or_fallback, draw_icon, IconKind};
-use crate::ui::theme::{font_medium, CraniumPalette};
+use crate::ui::theme::{font_medium, snap_rect, CraniumPalette};
 
 fn brand_tile_colors(_url: &str, is_act: bool, pal: &CraniumPalette) -> (Color32, Color32) {
-    // Calm Graphite surface steps: crisp icon-only tiles let favicons shine
+    // Tonal surface hierarchy: elevated tile for active Essential, quiet tonal fill at rest
     if is_act {
         (pal.bg_container_high, pal.text_primary)
     } else {
@@ -87,8 +87,9 @@ pub fn draw_favorites_grid(
                         .map(|s| s.split_tab_ids.contains(&fav.id))
                         .unwrap_or(false);
 
-                let (tile_rect, _) =
+                let (raw_tile_rect, _) =
                     ui.allocate_exact_size(egui::vec2(tile_w, tile_h), Sense::hover());
+                let tile_rect = snap_rect(ui.ctx(), raw_tile_rect);
                 let resp = ui.interact(
                     tile_rect,
                     ui.scope_id().with(("fav_tile", &fav.id)),
@@ -102,7 +103,9 @@ pub fn draw_favorites_grid(
                 }
 
                 let (mut bg, fg) = brand_tile_colors(&fav.url, is_act, pal);
-                if tile_hovered && !is_act {
+                if is_act && !pal.is_dark {
+                    bg = Color32::WHITE;
+                } else if tile_hovered && !is_act {
                     bg = pal.hover_bg;
                 }
 
@@ -112,25 +115,34 @@ pub fn draw_favorites_grid(
                 {
                     Stroke::new(1.5, pal.accent)
                 } else if is_act {
-                    Stroke::new(1.2, pal.accent)
-                } else {
                     Stroke::new(1.0, pal.hairline)
+                } else if !pal.is_dark {
+                    Stroke::new(1.0, pal.hairline)
+                } else {
+                    Stroke::NONE
                 };
 
-                ui.painter()
-                    .rect(tile_rect, CornerRadius::same(8), bg, rim, StrokeKind::Inside);
-                if is_act && pal.is_dark {
-                    ui.painter().line_segment(
-                        [
-                            Pos2::new(tile_rect.left() + 8.0, tile_rect.top() + 1.0),
-                            Pos2::new(tile_rect.right() - 8.0, tile_rect.top() + 1.0),
-                        ],
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
+                if is_act && !pal.is_dark {
+                    ui.painter().rect_filled(
+                        tile_rect.translate(egui::vec2(0.0, 1.0)),
+                        CornerRadius::same(8),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 16),
                     );
                 }
+                ui.painter()
+                    .rect(tile_rect, CornerRadius::same(8), bg, rim, StrokeKind::Inside);
+                if is_act {
+                    let pill_w = (tile_rect.width() * 0.34).clamp(14.0, 22.0);
+                    let ind_r = Rect::from_center_size(
+                        Pos2::new(tile_rect.center().x, tile_rect.top() + 3.0),
+                        egui::vec2(pill_w, 2.5),
+                    );
+                    ui.painter()
+                        .rect_filled(ind_r, CornerRadius::same(2), pal.accent);
+                }
 
-                let tex = favicons.texture_for_url_at(&ctx, &fav.url, 24.0);
-                draw_favicon_or_fallback(ui.painter(), tile_rect.center(), 24.0, tex.as_ref(), fg);
+                let tex = favicons.texture_for_url_at(&ctx, &fav.url, 20.0);
+                draw_favicon_or_fallback(ui.painter(), tile_rect.center(), 20.0, tex.as_ref(), fg);
 
                 if fav.is_audible {
                     ui.painter().circle_filled(

@@ -21,6 +21,9 @@ pub fn default_shortcuts() -> Vec<ShortcutBinding> {
         ("downloads", "Downloads", "Ctrl+J", "Tools"),
         ("settings", "Settings", "Ctrl+,", "Tools"),
         ("devtools", "Developer Tools", "F12", "Tools"),
+        ("print", "Print Page", "Ctrl+P", "Navigation"),
+        ("view-source", "View Page Source", "Ctrl+U", "Tools"),
+        ("private-mode", "Toggle Private Browsing", "Ctrl+Shift+N", "Window"),
     ];
     rows.into_iter()
         .map(|(id, label, acc, cat)| ShortcutBinding {

@@ -88,6 +88,9 @@ pub fn take_host_shortcuts() -> Vec<PageShortcutAction> {
 fn map_host_vk_shortcut(ctrl: bool, shift: bool, alt: bool, vk: i32) -> Option<PageShortcutAction> {
     match (ctrl, shift, alt, vk) {
         (false, false, false, 0x7B) | (true, true, false, 0x49) => Some(PageShortcutAction::DevTools), // F12 or Ctrl+Shift+I
+        (true, false, false, 0x50) => Some(PageShortcutAction::Print),        // Ctrl+P
+        (true, false, false, 0x55) => Some(PageShortcutAction::ViewSource),   // Ctrl+U
+        (true, true, false, 0x4E) => Some(PageShortcutAction::TogglePrivate), // Ctrl+Shift+N
         (true, false, false, 0x54) => Some(PageShortcutAction::CommandBar), // Ctrl+T
         (true, false, false, 0x4C) => Some(PageShortcutAction::EditUrl),    // Ctrl+L
         (true, false, false, 0x4B) => Some(PageShortcutAction::CommandBar), // Ctrl+K

@@ -3,7 +3,7 @@ use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sen
 
 use crate::ui::actions::UiAction;
 use crate::ui::icons::{draw_icon, icon_button, IconKind};
-use crate::ui::theme::{font_url, CraniumPalette};
+use crate::ui::theme::{font_url, snap_px, CraniumPalette};
 use crate::ui::window_controls::{draw_windows_caption_controls, WindowButtonAction};
 
 fn friendly_host_label(url: &str) -> String {
@@ -290,7 +290,7 @@ pub fn draw_window_pane_toolbar(
             }
         }
     } else {
-        // Minimalist Window Titlebar (`[ •  Title  ContextBadge ] ... [ —  □  × ]`)
+        // Slim Unified Window Titlebar (`[ Title   110% ] ... [ —  □  × ]`)
         let left_x = cap_rect.left() + 14.0;
         let title_r = Rect::from_min_max(
             Pos2::new(left_x.min(bar_inner.right()), bar_inner.top()),
@@ -304,7 +304,7 @@ pub fn draw_window_pane_toolbar(
             actions.push(UiAction::MaximizeToggleWindow);
         }
 
-        let mut cursor_x = title_r.left();
+        let mut cursor_x = snap_px(ui.ctx(), title_r.left());
 
         let tab_label = active_tab
             .map(|t| {
@@ -320,7 +320,7 @@ pub fn draw_window_pane_toolbar(
 
         let title_galley = ui.painter().layout_no_wrap(
             tab_label.to_string(),
-            FontId::proportional(12.5),
+            FontId::proportional(12.2),
             pal.text_secondary,
         );
         let max_title_w = (title_r.right() - cursor_x - 84.0).max(60.0);
@@ -329,30 +329,41 @@ pub fn draw_window_pane_toolbar(
             Pos2::new(cursor_x, cap_rect.top()),
             Pos2::new(cursor_x + shown_w + 2.0, cap_rect.bottom()),
         );
+        let title_y = snap_px(ui.ctx(), cap_rect.center().y - title_galley.rect.height() * 0.5);
         ui.painter().with_clip_rect(title_clip).galley(
-            Pos2::new(cursor_x, cap_rect.center().y - title_galley.rect.height() * 0.5),
+            Pos2::new(cursor_x, title_y),
             title_galley,
             pal.text_secondary,
         );
-        cursor_x += shown_w + 12.0;
+        cursor_x += shown_w + 10.0;
 
-        if let Some(sp) = active_space {
-            let ctx_galley = ui.painter().layout_no_wrap(
-                sp.name.clone(),
-                FontId::proportional(11.5),
-                pal.text_tertiary,
-            );
-            if cursor_x + ctx_galley.rect.width() < bar_inner.right() - 8.0 {
-                ui.painter().galley(
-                    Pos2::new(
-                        cursor_x,
-                        cap_rect.center().y - ctx_galley.rect.height() * 0.5,
-                    ),
-                    ctx_galley,
-                    pal.text_tertiary,
+        if let Some(tab) = active_tab {
+            if tab.zoom_level.abs() > 0.01 && cursor_x + 54.0 < bar_inner.right() {
+                let pct = (100.0 * 1.2_f64.powf(tab.zoom_level)).round() as i32;
+                let zoom_r = Rect::from_center_size(
+                    Pos2::new(cursor_x + 22.0, cap_rect.center().y),
+                    egui::vec2(44.0, 20.0),
                 );
+                let z_resp = ui.interact(zoom_r, ui.scope_id().with("cap_zoom_reset"), Sense::click());
+                ui.painter().rect_filled(
+                    zoom_r,
+                    CornerRadius::same(6),
+                    if z_resp.hovered() { pal.bg_container_high } else { pal.bg_container },
+                );
+                ui.painter().text(
+                    zoom_r.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{pct}%"),
+                    FontId::proportional(11.0),
+                    pal.text_secondary,
+                );
+                if z_resp.clicked() {
+                    actions.push(UiAction::ResetZoom);
+                }
+                z_resp.on_hover_text("Reset Page Zoom (Ctrl+0)");
             }
         }
+        let _ = active_space;
     }
 
     // Top-center subtle loading bar when active tab is loading

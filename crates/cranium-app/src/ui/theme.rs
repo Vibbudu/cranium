@@ -38,6 +38,22 @@ pub fn font_mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
+/// Snaps a logical coordinate cleanly to the nearest physical pixel boundary for zero blur.
+#[inline]
+pub fn snap_px(ctx: &egui::Context, v: f32) -> f32 {
+    let ppp = ctx.pixels_per_point().max(1.0);
+    (v * ppp).round() / ppp
+}
+
+/// Snaps a rectangle's min/max edges to exact physical pixel boundaries.
+#[inline]
+pub fn snap_rect(ctx: &egui::Context, r: Rect) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(snap_px(ctx, r.left()), snap_px(ctx, r.top())),
+        Pos2::new(snap_px(ctx, r.right()), snap_px(ctx, r.bottom())),
+    )
+}
+
 /// Smooth cubic-out entrance curve (`0.0 -> 1.0`) for floating boxes, popovers, and modals.
 pub fn box_open_t(ctx: &egui::Context, key: &str, open: bool) -> f32 {
     let raw = ctx.animate_bool_with_time(egui::Id::unique(("cranium_box_anim", key)), open, 0.16);
@@ -153,71 +169,71 @@ impl CraniumPalette {
             Color32::from_rgb(sp.accent[0], sp.accent[1], sp.accent[2])
         };
         if is_dark {
-            // Cranium Dark Material Chrome Palette
-            let hairline_col = Color32::from_rgba_unmultiplied(0xE3, 0xE3, 0xE3, 22);
+            // Cranium Graphite Material Chrome Palette (tonal steps without noisy outlines)
+            let hairline_col = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 19);
             Self {
                 is_dark: true,
-                bg_shell: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-                bg_sidebar: Color32::from_rgb(0x1B, 0x1C, 0x1E),
-                bg_container: Color32::from_rgb(0x28, 0x28, 0x28),
-                bg_container_high: Color32::from_rgb(0x34, 0x36, 0x3A),
-                bg_container_highest: Color32::from_rgb(0x38, 0x3A, 0x3E),
+                bg_shell: Color32::from_rgb(0x16, 0x17, 0x1A),
+                bg_sidebar: Color32::from_rgb(0x1B, 0x1C, 0x20),
+                bg_container: Color32::from_rgb(0x23, 0x25, 0x2B),
+                bg_container_high: Color32::from_rgb(0x2C, 0x2F, 0x37),
+                bg_container_highest: Color32::from_rgb(0x36, 0x3A, 0x44),
                 border_variant: hairline_col,
-                focus_ring: Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190),
+                focus_ring: Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 185),
                 hairline: hairline_col,
                 separator: hairline_col,
-                surface_elevated: Color32::from_rgb(0x28, 0x28, 0x28),
-                hover_bg: Color32::from_rgba_unmultiplied(0xDE, 0xE1, 0xFF, 20),
-                active_bg: Color32::from_rgb(0x22, 0x25, 0x37), // Secondary15
-                pill_fill: Color32::from_rgba_unmultiplied(0x28, 0x28, 0x28, 0xCC),
-                pill_hover_fill: Color32::from_rgb(0x34, 0x36, 0x3A),
-                selected_fill: Color32::from_rgb(0x2C, 0x2F, 0x42), // Secondary20
-                selected_text: Color32::from_rgb(0xE3, 0xE3, 0xE3),
-                text_primary: Color32::from_rgb(0xE3, 0xE3, 0xE3),
-                text_secondary: Color32::from_rgb(0xC4, 0xC7, 0xC4),
-                text_tertiary: Color32::from_rgb(0x8E, 0x91, 0x8F),
-                today_clear: Color32::from_rgb(0x8E, 0x91, 0x8F),
+                surface_elevated: Color32::from_rgb(0x24, 0x26, 0x2C),
+                hover_bg: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 18),
+                active_bg: Color32::from_rgb(0x26, 0x29, 0x36),
+                pill_fill: Color32::from_rgba_unmultiplied(0x25, 0x27, 0x2E, 0xD8),
+                pill_hover_fill: Color32::from_rgb(0x30, 0x33, 0x3C),
+                selected_fill: Color32::from_rgb(0x2D, 0x30, 0x3D),
+                selected_text: Color32::from_rgb(0xEC, 0xEE, 0xF2),
+                text_primary: Color32::from_rgb(0xEC, 0xEE, 0xF2),
+                text_secondary: Color32::from_rgb(0xA6, 0xAC, 0xB8),
+                text_tertiary: Color32::from_rgb(0x6F, 0x76, 0x85),
+                today_clear: Color32::from_rgb(0x88, 0x90, 0xA0),
                 accent,
-                gradient_start: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-                gradient_mid: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-                gradient_end: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-                sidebar_tint: Color32::from_rgb(0x1B, 0x1C, 0x1E),
-                frame_tint: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-                folder_tint: Color32::from_rgb(0xC4, 0xC7, 0xC4),
-                folder_fill: Color32::from_rgba_unmultiplied(0xE3, 0xE3, 0xE3, 28),
-                folder_back: Color32::from_rgba_unmultiplied(0xE3, 0xE3, 0xE3, 16),
-                toolbar_fg: Color32::from_rgb(0xE3, 0xE3, 0xE3),
-                toolbar_fg_dim: Color32::from_rgb(0xC4, 0xC7, 0xC4),
-                toolbar_hover: Color32::from_rgba_unmultiplied(0xDE, 0xE1, 0xFF, 24),
+                gradient_start: Color32::from_rgb(0x16, 0x17, 0x1A),
+                gradient_mid: Color32::from_rgb(0x16, 0x17, 0x1A),
+                gradient_end: Color32::from_rgb(0x16, 0x17, 0x1A),
+                sidebar_tint: Color32::from_rgb(0x1B, 0x1C, 0x20),
+                frame_tint: Color32::from_rgb(0x16, 0x17, 0x1A),
+                folder_tint: Color32::from_rgb(0xB4, 0xBA, 0xC6),
+                folder_fill: Color32::from_rgba_unmultiplied(0xEC, 0xEE, 0xF2, 26),
+                folder_back: Color32::from_rgba_unmultiplied(0xEC, 0xEE, 0xF2, 14),
+                toolbar_fg: Color32::from_rgb(0xEC, 0xEE, 0xF2),
+                toolbar_fg_dim: Color32::from_rgb(0xA6, 0xAC, 0xB8),
+                toolbar_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 22),
             }
         } else {
-            // Cranium Light Material Chrome Palette
-            let hairline_col = Color32::from_rgba_unmultiplied(0x1F, 0x1F, 0x1F, 24);
+            // Cranium Light Porcelain Chrome Palette
+            let hairline_col = Color32::from_rgba_unmultiplied(0x11, 0x18, 0x27, 20);
             Self {
                 is_dark: false,
-                bg_shell: Color32::from_rgb(0xF1, 0xF3, 0xF4),
-                bg_sidebar: Color32::from_rgb(0xF1, 0xF3, 0xF4),
+                bg_shell: Color32::from_rgb(0xEE, 0xF0, 0xF4),
+                bg_sidebar: Color32::from_rgb(0xF5, 0xF6, 0xF8),
                 bg_container: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                bg_container_high: Color32::from_rgb(0xE8, 0xEA, 0xED),
-                bg_container_highest: Color32::from_rgb(0xDA, 0xDC, 0xE0),
+                bg_container_high: Color32::from_rgb(0xE6, 0xE9, 0xEF),
+                bg_container_highest: Color32::from_rgb(0xDA, 0xDF, 0xE7),
                 border_variant: hairline_col,
-                focus_ring: Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190),
+                focus_ring: Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 185),
                 hairline: hairline_col,
                 separator: hairline_col,
                 surface_elevated: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                hover_bg: Color32::from_rgba_unmultiplied(0x1F, 0x1F, 0x1F, 14),
-                active_bg: Color32::from_rgb(0xDF, 0xE1, 0xF9), // Secondary90
-                pill_fill: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xCC),
+                hover_bg: Color32::from_rgba_unmultiplied(0x11, 0x18, 0x27, 13),
+                active_bg: Color32::from_rgb(0xE0, 0xE4, 0xF4),
+                pill_fill: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xDF),
                 pill_hover_fill: Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 selected_fill: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                selected_text: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-                text_primary: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-                text_secondary: Color32::from_rgb(0x5F, 0x63, 0x68),
-                text_tertiary: Color32::from_rgb(0x74, 0x77, 0x75),
-                today_clear: Color32::from_rgb(0x74, 0x77, 0x75),
+                selected_text: Color32::from_rgb(0x18, 0x1A, 0x20),
+                text_primary: Color32::from_rgb(0x18, 0x1A, 0x20),
+                text_secondary: Color32::from_rgb(0x59, 0x60, 0x70),
+                text_tertiary: Color32::from_rgb(0x88, 0x90, 0xA0),
+                today_clear: Color32::from_rgb(0x70, 0x78, 0x88),
                 accent,
-                gradient_start: Color32::from_rgb(0xF1, 0xF3, 0xF4),
-                gradient_mid: Color32::from_rgb(0xF1, 0xF3, 0xF4),
+                gradient_start: Color32::from_rgb(0xEE, 0xF0, 0xF4),
+                gradient_mid: Color32::from_rgb(0xEE, 0xF0, 0xF4),
                 gradient_end: Color32::from_rgb(0xF1, 0xF3, 0xF4),
                 sidebar_tint: Color32::from_rgb(0xF1, 0xF3, 0xF4),
                 frame_tint: Color32::from_rgb(0xF1, 0xF3, 0xF4),
@@ -345,6 +361,13 @@ pub fn apply_egui_visuals(ctx: &egui::Context, pal: &CraniumPalette) {
         Visuals::dark()
     } else {
         Visuals::light()
+    };
+    visuals.text_options.font_hinting = true;
+    visuals.text_options.subpixel_binning = false;
+    visuals.text_options.color_transfer_function = if pal.is_dark {
+        egui::epaint::FontColorTransferFunction::TwoCoverageMinusCoverageSq
+    } else {
+        egui::epaint::FontColorTransferFunction::Off
     };
     visuals.window_fill = pal.surface_elevated;
     visuals.panel_fill = Color32::TRANSPARENT;

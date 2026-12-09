@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod browser_dialogs;
 pub mod command_bar;
 pub mod context_menu;
 pub mod controls;

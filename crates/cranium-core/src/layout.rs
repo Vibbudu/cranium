@@ -1,9 +1,9 @@
 use crate::models::{Rect, SidebarSide, SplitOrientation, TabLayoutMode};
 
-pub const OUTER_INSET: f32 = 6.0;
-pub const WINDOW_CAPTION_HEIGHT: f32 = 40.0;
+pub const OUTER_INSET: f32 = 8.0;
+pub const WINDOW_CAPTION_HEIGHT: f32 = 32.0;
 pub const TOP_BAR_HEIGHT: f32 = 42.0;
-pub const COLLAPSED_TOP_BAR_HEIGHT: f32 = 40.0;
+pub const COLLAPSED_TOP_BAR_HEIGHT: f32 = 34.0;
 pub const SPLIT_PANE_TOOLBAR_HEIGHT: f32 = 32.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 440.0;
@@ -11,7 +11,7 @@ pub const PANE_GAP: f32 = 6.0;
 pub const PANE_RADIUS: f32 = 8.0;
 
 /// Favorites layout geometry:
-/// 47pt tile height, 8pt gap, up to 4 columns where each tile stays at least as wide as tall.
+/// 40pt compact Essentials tile height, 6pt gap, up to 4 columns.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FavoritesGridSpec {
     pub columns: usize,
@@ -23,8 +23,8 @@ pub struct FavoritesGridSpec {
 }
 
 pub fn compute_favorites_grid(count: usize, available_width: f32) -> FavoritesGridSpec {
-    let tile_height = 47.0_f32;
-    let gap = 8.0_f32;
+    let tile_height = 40.0_f32;
+    let gap = 6.0_f32;
     if count == 0 || available_width <= 0.0 {
         return FavoritesGridSpec {
             columns: 1,

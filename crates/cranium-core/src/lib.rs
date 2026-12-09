@@ -105,7 +105,7 @@ mod tests {
         let f8 = compute_favorites_grid(8, 248.0);
         assert_eq!(f8.columns, 4);
         assert_eq!(f8.rows, 2);
-        assert_eq!(f8.tile_height, 47.0);
+        assert_eq!(f8.tile_height, 40.0);
 
         let f5 = compute_favorites_grid(5, 248.0);
         assert_eq!(f5.columns, 3);
@@ -129,6 +129,16 @@ mod tests {
         let added = svc.toggle_bookmark("https://example.com", "Example");
         assert!(added);
         assert!(svc.list_bookmarks().iter().any(|b| b.url == "https://example.com"));
+
+        assert_eq!(svc.get_site_permission("meet.google.com", "Camera"), None);
+        svc.set_site_permission("meet.google.com", "Camera", true);
+        assert_eq!(svc.get_site_permission("meet.google.com", "Camera"), Some(true));
+        let perms = svc.list_site_permissions();
+        assert_eq!(perms.len(), 1);
+        assert_eq!(perms[0].origin, "meet.google.com");
+        assert!(perms[0].allow);
+        svc.remove_site_permission("meet.google.com", "Camera");
+        assert_eq!(svc.get_site_permission("meet.google.com", "Camera"), None);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

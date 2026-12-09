@@ -1,4 +1,4 @@
-use cranium_core::{OverlayKind, SidebarSide, Space, SplitOrientation, Tab};
+use cranium_core::{OverlayKind, SidebarSide, SitePermissionRule, Space, SplitOrientation, Tab};
 use egui::{
     Align, Align2, Area, Color32, CornerRadius, FontId, Id, Key, Layout, Order, Pos2, Sense,
     Stroke, StrokeKind, Ui,
@@ -56,6 +56,7 @@ pub fn draw_ssl_popover(
     pal: &CraniumPalette,
     active_space: Option<&Space>,
     active_tab: Option<&Tab>,
+    site_permissions: &[SitePermissionRule],
     use_top_bar: bool,
     sidebar_side: SidebarSide,
     actions: &mut Vec<UiAction>,
@@ -369,6 +370,61 @@ pub fn draw_ssl_popover(
                         }
                     });
                 });
+
+                // Site Permissions for active host
+                let host = tab.ssl.host.as_str();
+                let host_perms: Vec<&SitePermissionRule> = site_permissions
+                    .iter()
+                    .filter(|p| !host.is_empty() && p.origin.eq_ignore_ascii_case(host))
+                    .collect();
+                if !host_perms.is_empty() {
+                    ui.add_space(8.0);
+                    egui::Frame::NONE
+                        .fill(pal.pill_fill)
+                        .corner_radius(CornerRadius::same(10))
+                        .stroke(Stroke::new(0.8, pal.hairline))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("Site Permissions")
+                                    .size(11.8)
+                                    .color(pal.text_secondary),
+                            );
+                            ui.add_space(4.0);
+                            for rule in host_perms {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{}: {}",
+                                            rule.permission,
+                                            if rule.allow { "Allowed" } else { "Blocked" }
+                                        ))
+                                        .size(11.8)
+                                        .color(pal.text_primary),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if icon_button(
+                                            ui,
+                                            ("perm_rev", &rule.origin, &rule.permission),
+                                            IconKind::Close,
+                                            18.0,
+                                            pal.text_tertiary,
+                                            pal.hover_bg,
+                                            true,
+                                            "Reset permission",
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(UiAction::RevokeSitePermission {
+                                                origin: rule.origin.clone(),
+                                                permission: rule.permission.clone(),
+                                            });
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                }
             });
         });
     let pop_rect = area_resp.response.rect;

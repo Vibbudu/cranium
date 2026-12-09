@@ -4,14 +4,14 @@ pub mod win_hwnd;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 
 use cef::*;
 use cranium_core::Rect;
 
-pub use client::{CefEvent, CraniumCefApp, PageShortcutAction};
+pub use client::{CefEvent, ContextCommand, CraniumCefApp, JsDialogKind, PageShortcutAction};
 use client::{CraniumClient, SharedCefState};
 pub use win_hwnd::{
     clear_hwheel_accum, poll_horizontal_swipe, record_hwheel, record_vwheel, record_xbutton,
@@ -141,6 +141,10 @@ impl CefEngine {
             browser_to_tab: Arc::new(Mutex::new(HashMap::new())),
             created_browsers: Arc::new(Mutex::new(HashMap::new())),
             download_callbacks: Arc::new(Mutex::new(HashMap::new())),
+            js_dialog_callbacks: Arc::new(Mutex::new(HashMap::new())),
+            permission_callbacks: Arc::new(Mutex::new(HashMap::new())),
+            media_callbacks: Arc::new(Mutex::new(HashMap::new())),
+            next_dialog_id: Arc::new(AtomicU64::new(1)),
             ad_block_enabled: Arc::new(AtomicBool::new(ad_block_enabled)),
             downloads_dir,
             repaint_cb: Arc::new(Mutex::new(None)),
@@ -229,15 +233,24 @@ impl CefEngine {
         if let Some(ctx) = self.request_contexts.get(profile_id) {
             return Some(ctx.clone());
         }
-        let profile_cache = self
-            .cache_root
-            .join("cef-cache")
-            .join(format!("profile-{profile_id}"));
-        let _ = std::fs::create_dir_all(&profile_cache);
-        let settings = RequestContextSettings {
-            cache_path: CefString::from(profile_cache.to_string_lossy().as_ref()),
-            persist_session_cookies: 1,
-            ..Default::default()
+        let settings = if profile_id == "incognito" {
+            // True ephemeral in-memory context: empty cache_path & zero persisted session cookies
+            RequestContextSettings {
+                cache_path: CefString::default(),
+                persist_session_cookies: 0,
+                ..Default::default()
+            }
+        } else {
+            let profile_cache = self
+                .cache_root
+                .join("cef-cache")
+                .join(format!("profile-{profile_id}"));
+            let _ = std::fs::create_dir_all(&profile_cache);
+            RequestContextSettings {
+                cache_path: CefString::from(profile_cache.to_string_lossy().as_ref()),
+                persist_session_cookies: 1,
+                ..Default::default()
+            }
         };
         if let Some(ctx) = request_context_create_context(Some(&settings), None) {
             self.request_contexts.insert(profile_id.to_string(), ctx.clone());
@@ -427,7 +440,13 @@ impl CefEngine {
         self.hwnd_for(&dev_id)
     }
 
-    pub fn open_devtools(&mut self, tab_id: &str, parent_hwnd: isize, bounds: Rect) {
+    pub fn open_devtools_at(
+        &mut self,
+        tab_id: &str,
+        parent_hwnd: isize,
+        bounds: Rect,
+        inspect_pt: Option<(i32, i32)>,
+    ) {
         let Some(b) = self.browsers.get(tab_id).and_then(|h| h.browser.clone()) else {
             return;
         };
@@ -463,10 +482,17 @@ impl CefEngine {
                 };
                 let mut client = CraniumClient::new(dev_id, shared);
                 let bs = BrowserSettings::default();
-                let pt = Point { x: 0, y: 0 };
+                let pt = match inspect_pt {
+                    Some((x, y)) => Point { x, y },
+                    None => Point { x: 0, y: 0 },
+                };
                 host.show_dev_tools(Some(&wi), Some(&mut client), Some(&bs), Some(&pt));
             }
         });
+    }
+
+    pub fn open_devtools(&mut self, tab_id: &str, parent_hwnd: isize, bounds: Rect) {
+        self.open_devtools_at(tab_id, parent_hwnd, bounds, None);
     }
 
     pub fn close_devtools(&mut self, tab_id: &str) {
@@ -511,6 +537,68 @@ impl CefEngine {
         }
     }
 
+    pub fn print_page(&self, tab_id: &str) {
+        if let Some(b) = self.browsers.get(tab_id).and_then(|h| h.browser.clone()) {
+            run_on_ui_thread(move || {
+                if let Some(host) = b.host() {
+                    host.print();
+                }
+            });
+        }
+    }
+
+    pub fn respond_js_dialog(&self, id: u64, success: bool, user_input: &str) {
+        let cb = self
+            .shared
+            .js_dialog_callbacks
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(&id));
+        if let Some(cb) = cb {
+            let input = user_input.to_string();
+            run_on_ui_thread(move || {
+                let s = CefString::from(input.as_str());
+                cb.cont(if success { 1 } else { 0 }, Some(&s));
+            });
+        }
+    }
+
+    pub fn respond_permission_prompt(&self, id: u64, allow: bool, is_media: bool, permissions_mask: u32) {
+        if is_media {
+            let cb = self
+                .shared
+                .media_callbacks
+                .lock()
+                .ok()
+                .and_then(|mut m| m.remove(&id));
+            if let Some(cb) = cb {
+                run_on_ui_thread(move || {
+                    if allow {
+                        cb.cont(permissions_mask);
+                    } else {
+                        cb.cancel();
+                    }
+                });
+            }
+        } else {
+            let cb = self
+                .shared
+                .permission_callbacks
+                .lock()
+                .ok()
+                .and_then(|mut m| m.remove(&id));
+            if let Some(cb) = cb {
+                run_on_ui_thread(move || {
+                    cb.cont(if allow {
+                        PermissionRequestResult::ACCEPT
+                    } else {
+                        PermissionRequestResult::DENY
+                    });
+                });
+            }
+        }
+    }
+
     pub fn close_all(&mut self) {
         let keys: Vec<String> = self.browsers.keys().cloned().collect();
         for k in keys {
@@ -521,6 +609,15 @@ impl CefEngine {
             map.clear();
         }
         if let Ok(mut map) = self.shared.download_callbacks.lock() {
+            map.clear();
+        }
+        if let Ok(mut map) = self.shared.js_dialog_callbacks.lock() {
+            map.clear();
+        }
+        if let Ok(mut map) = self.shared.permission_callbacks.lock() {
+            map.clear();
+        }
+        if let Ok(mut map) = self.shared.media_callbacks.lock() {
             map.clear();
         }
     }

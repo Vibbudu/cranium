@@ -1,15 +1,16 @@
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use cranium_cef::{
     apply_child_layouts, clear_hwheel_accum, pump_cef_events, take_sidebar_hwheel_delta, CefEngine,
-    CefEvent, ChildHwndLayout, PageShortcutAction,
+    CefEvent, ChildHwndLayout, ContextCommand, PageShortcutAction,
 };
 use cranium_core::{
     clamp_sidebar_width, clamp_split_ratio, compute_viewport_bounds, is_internal_page_url, now_ms,
     resolve_navigation_input, AppSettings, BookmarkEntry, DownloadItem, DownloadState, EdgeSwipeState, FindState, Folder, HistoryEntry, LibraryTab, OverlayKind,
-    PersistedWorkspace, Profile, Rect as CoreRect, Space, SplitOrientation, Spring,
-    SslStatus, StorageService, SwipeDirection, Tab, TabLayoutMode, TabSection, ToastMessage,
-    ViewportLayoutInput, SPLIT_PANE_TOOLBAR_HEIGHT,
+    PersistedWorkspace, Profile, Rect as CoreRect, SitePermissionRule, Space, SplitOrientation,
+    Spring, SslStatus, StorageService, SwipeDirection, Tab, TabLayoutMode, TabSection,
+    ToastMessage, ViewportLayoutInput, SPLIT_PANE_TOOLBAR_HEIGHT,
 };
 use egui::{Key, ViewportCommand};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -18,6 +19,10 @@ use uuid::Uuid;
 use crate::favicons::FaviconCache;
 use crate::suggest::SuggestClient;
 use crate::ui::actions::UiAction;
+use crate::ui::browser_dialogs::{
+    draw_hover_status_pill, draw_js_dialog_modal, draw_load_error_page, draw_permission_prompt,
+    origin_host, permission_label, PendingJsDialog, PendingPermission, TabLoadError,
+};
 use crate::ui::command_bar::{draw_command_bar, CommandBarUiState};
 use crate::ui::downloads::{draw_downloads_full_page, draw_downloads_popover};
 use crate::ui::edge_peek::{draw_edge_peek, draw_toast};
@@ -127,6 +132,13 @@ pub struct CraniumApp {
     last_stage_rect: CoreRect,
     settings_ui: SettingsUiState,
     space_ui: SpaceEditorUiState,
+    is_private_mode: bool,
+    compact_peek_open: bool,
+    hover_status: Option<String>,
+    tab_errors: HashMap<String, TabLoadError>,
+    js_dialog_queue: VecDeque<PendingJsDialog>,
+    permission_queue: VecDeque<PendingPermission>,
+    site_permissions: Vec<SitePermissionRule>,
 }
 
 fn canonical_fav_key(tab: &Tab) -> String {
@@ -140,73 +152,82 @@ fn canonical_fav_key(tab: &Tab) -> String {
 
 fn install_windows_segoe_font(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
+    let crisp_hinted = egui::epaint::text::FontTweak {
+        hinting: Some(true),
+        hinting_target: egui::epaint::text::HintingTarget::Smooth(
+            egui::epaint::text::SmoothHinting {
+                light: false,
+                symmetric_rendering: false,
+                preserve_linear_metrics: false,
+            },
+        ),
+        subpixel_binning: Some(false),
+        ..Default::default()
+    };
+    let with_tweak = |bytes: &'static [u8]| {
+        let mut fd = egui::FontData::from_static(bytes);
+        fd.tweak = crisp_hinted.clone();
+        std::sync::Arc::new(fd)
+    };
     fonts.font_data.insert(
         "manrope_medium".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/Manrope-Medium.ttf"
-        ))),
+        with_tweak(include_bytes!("../assets/fonts/Manrope-Medium.ttf")),
     );
     fonts.font_data.insert(
         "manrope_semibold".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/Manrope-SemiBold.ttf"
-        ))),
+        with_tweak(include_bytes!("../assets/fonts/Manrope-SemiBold.ttf")),
     );
     fonts.font_data.insert(
         "geist_light".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/Geist-Light.ttf"
-        ))),
+        with_tweak(include_bytes!("../assets/fonts/Geist-Light.ttf")),
     );
     fonts.font_data.insert(
         "geist_regular".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/Geist-Regular.ttf"
-        ))),
+        with_tweak(include_bytes!("../assets/fonts/Geist-Regular.ttf")),
     );
     fonts.font_data.insert(
         "geist_medium".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/Geist-Medium.ttf"
-        ))),
+        with_tweak(include_bytes!("../assets/fonts/Geist-Medium.ttf")),
     );
     fonts.font_data.insert(
         "geist_mono_regular".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/GeistMono-Regular.ttf"
-        ))),
+        with_tweak(include_bytes!("../assets/fonts/GeistMono-Regular.ttf")),
     );
     fonts.font_data.insert(
         "geist_mono_medium".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/GeistMono-Medium.ttf"
-        ))),
+        with_tweak(include_bytes!("../assets/fonts/GeistMono-Medium.ttf")),
     );
     fonts.font_data.insert(
         "space_grotesk_medium".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/SpaceGrotesk-Medium.ttf"
-        ))),
+        with_tweak(include_bytes!("../assets/fonts/SpaceGrotesk-Medium.ttf")),
     );
     fonts.font_data.insert(
         "space_grotesk_semibold".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/SpaceGrotesk-SemiBold.ttf"
-        ))),
+        with_tweak(include_bytes!("../assets/fonts/SpaceGrotesk-SemiBold.ttf")),
     );
 
+    // Load native Windows TrueType-hinted fonts (Segoe UI Regular & Bold) for razor-sharp UI labels
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-        fonts.font_data.insert(
-            "segoe_ui".to_owned(),
-            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-        );
+        let mut fd = egui::FontData::from_owned(bytes);
+        fd.tweak = crisp_hinted.clone();
+        fonts.font_data.insert("segoe_ui".to_owned(), std::sync::Arc::new(fd));
+    }
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeuib.ttf") {
+        let mut fd = egui::FontData::from_owned(bytes);
+        fd.tweak = crisp_hinted.clone();
+        fonts
+            .font_data
+            .insert("segoe_ui_bold".to_owned(), std::sync::Arc::new(fd));
     }
 
     if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-        prop.insert(0, "manrope_medium".to_owned());
-        prop.insert(1, "geist_regular".to_owned());
         if fonts.font_data.contains_key("segoe_ui") {
-            prop.insert(2, "segoe_ui".to_owned());
+            prop.insert(0, "segoe_ui".to_owned());
+            prop.insert(1, "manrope_medium".to_owned());
+            prop.insert(2, "geist_regular".to_owned());
+        } else {
+            prop.insert(0, "manrope_medium".to_owned());
+            prop.insert(1, "geist_regular".to_owned());
         }
     }
     if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
@@ -217,25 +238,26 @@ fn install_windows_segoe_font(ctx: &egui::Context) {
         egui::FontFamily::Name("url_manrope".into()),
         vec![
             "manrope_medium".to_owned(),
-            "geist_medium".to_owned(),
             "segoe_ui".to_owned(),
+            "geist_medium".to_owned(),
         ],
     );
     fonts.families.insert(
         egui::FontFamily::Name("url_manrope_semibold".into()),
         vec![
             "manrope_semibold".to_owned(),
+            "segoe_ui_bold".to_owned(),
             "manrope_medium".to_owned(),
-            "segoe_ui".to_owned(),
         ],
     );
     fonts.families.insert(
         egui::FontFamily::Name("light".into()),
-        vec!["geist_light".to_owned(), "manrope_medium".to_owned()],
+        vec!["geist_light".to_owned(), "segoe_ui".to_owned()],
     );
     fonts.families.insert(
         egui::FontFamily::Name("medium".into()),
         vec![
+            "segoe_ui".to_owned(),
             "manrope_medium".to_owned(),
             "geist_medium".to_owned(),
         ],
@@ -243,6 +265,7 @@ fn install_windows_segoe_font(ctx: &egui::Context) {
     fonts.families.insert(
         egui::FontFamily::Name("semibold".into()),
         vec![
+            "segoe_ui_bold".to_owned(),
             "manrope_semibold".to_owned(),
             "manrope_medium".to_owned(),
         ],
@@ -251,17 +274,17 @@ fn install_windows_segoe_font(ctx: &egui::Context) {
         egui::FontFamily::Name("display".into()),
         vec![
             "manrope_semibold".to_owned(),
+            "segoe_ui_bold".to_owned(),
             "space_grotesk_semibold".to_owned(),
-            "manrope_medium".to_owned(),
         ],
     );
 
     ctx.set_fonts(fonts);
     ctx.tessellation_options_mut(|opts| {
-        opts.feathering = true;
-        opts.feathering_size_in_pixels = 0.5;
+        opts.feathering = false;
         opts.round_text_to_pixels = true;
-        opts.bezier_tolerance = 0.025;
+        opts.round_line_segments_to_pixels = true;
+        opts.bezier_tolerance = 0.02;
     });
 }
 
@@ -318,6 +341,7 @@ impl CraniumApp {
         };
 
         let favicons = FaviconCache::new(storage.data_dir());
+        let site_permissions = storage.list_site_permissions();
         let wgpu_format = cc.wgpu_render_state.as_ref().map(|rs| rs.target_format);
 
         Self {
@@ -364,6 +388,13 @@ impl CraniumApp {
             },
             settings_ui: SettingsUiState::default(),
             space_ui: SpaceEditorUiState::default(),
+            is_private_mode: false,
+            compact_peek_open: false,
+            hover_status: None,
+            tab_errors: HashMap::new(),
+            js_dialog_queue: VecDeque::new(),
+            permission_queue: VecDeque::new(),
+            site_permissions,
         }
     }
 
@@ -580,7 +611,30 @@ impl CraniumApp {
         });
     }
 
-    fn process_cef_events(&mut self, now_sec: f64, actions: &mut Vec<UiAction>) {
+    fn devtools_phys_rect(&self, ctx: &egui::Context) -> CoreRect {
+        let screen = ctx.viewport_rect();
+        let (sx, sy) = if let Some((cw, ch)) = get_client_size(self.host_hwnd) {
+            if screen.width() > 1.0 && screen.height() > 1.0 && cw > 0 && ch > 0 {
+                (cw as f32 / screen.width(), ch as f32 / screen.height())
+            } else {
+                let p = ctx.pixels_per_point();
+                (p, p)
+            }
+        } else {
+            let p = ctx.pixels_per_point();
+            (p, p)
+        };
+        let st = self.last_stage_rect;
+        let dev_w = self.devtools_width.min((st.width * 0.48).max(260.0));
+        CoreRect {
+            x: (st.x + st.width - dev_w) * sx,
+            y: st.y * sy,
+            width: dev_w * sx,
+            height: st.height.max(120.0) * sy,
+        }
+    }
+
+    fn process_cef_events(&mut self, ctx: &egui::Context, now_sec: f64, actions: &mut Vec<UiAction>) {
         let events = self.cef.poll_events();
         let mut workspace_dirty = false;
         let mut downloads_dirty = false;
@@ -643,6 +697,7 @@ impl CraniumApp {
                 }
                 CefEvent::AddressChanged { tab_id, url } => {
                     let shared_fav = self.settings.shared_favorites_across_spaces;
+                    let mut cleared_ids = Vec::new();
                     for tab in &mut self.tabs {
                         if tab.id == tab_id
                             || (shared_fav
@@ -651,8 +706,12 @@ impl CraniumApp {
                         {
                             tab.url = url.clone();
                             tab.ssl = SslStatus::from_url(&url, 0);
+                            cleared_ids.push(tab.id.clone());
                             workspace_dirty = true;
                         }
+                    }
+                    for id in cleared_ids {
+                        self.tab_errors.remove(&id);
                     }
                 }
                 CefEvent::LoadingStateChanged {
@@ -662,6 +721,13 @@ impl CraniumApp {
                     can_go_forward,
                 } => {
                     let shared_fav = self.settings.shared_favorites_across_spaces;
+                    let active_hit = self
+                        .active_tab_id()
+                        .map(|id| self.cef_key_for_tab(&id) == tab_id)
+                        .unwrap_or(false);
+                    if active_hit && is_loading {
+                        self.hover_status = None;
+                    }
                     for tab in &mut self.tabs {
                         if tab.id == tab_id
                             || (shared_fav
@@ -767,6 +833,128 @@ impl CraniumApp {
                 CefEvent::PageShortcut { action } => {
                     self.dispatch_page_shortcut(action, actions);
                 }
+                CefEvent::FaviconUrls { tab_id, urls } => {
+                    let shared_fav = self.settings.shared_favorites_across_spaces;
+                    if let Some(tab) = self.tabs.iter().find(|t| {
+                        t.id == tab_id
+                            || (shared_fav
+                                && t.section == TabSection::Favorite
+                                && canonical_fav_key(t) == tab_id)
+                    }) {
+                        self.favicons.seed_favicon_urls(&tab.url, &urls);
+                    }
+                }
+                CefEvent::StatusMessage { tab_id, text } => {
+                    let active_hit = self
+                        .active_tab_id()
+                        .map(|id| self.cef_key_for_tab(&id) == tab_id)
+                        .unwrap_or(false);
+                    if active_hit {
+                        let trimmed = text.trim();
+                        self.hover_status = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                    }
+                }
+                CefEvent::LoadError {
+                    tab_id,
+                    error_code,
+                    error_text,
+                    failed_url,
+                } => {
+                    let shared_fav = self.settings.shared_favorites_across_spaces;
+                    for tab in &mut self.tabs {
+                        if tab.id == tab_id
+                            || (shared_fav
+                                && tab.section == TabSection::Favorite
+                                && canonical_fav_key(tab) == tab_id)
+                        {
+                            tab.is_loading = false;
+                            self.tab_errors.insert(
+                                tab.id.clone(),
+                                TabLoadError {
+                                    error_code,
+                                    error_text: error_text.clone(),
+                                    failed_url: failed_url.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+                CefEvent::JsDialogRequest {
+                    id,
+                    tab_id,
+                    origin_url,
+                    kind,
+                    message,
+                    default_prompt,
+                } => {
+                    self.js_dialog_queue.push_back(PendingJsDialog {
+                        id,
+                        tab_id,
+                        origin_url,
+                        kind,
+                        message,
+                        input_buf: default_prompt,
+                    });
+                }
+                CefEvent::PermissionPrompt {
+                    id,
+                    tab_id,
+                    origin_url,
+                    permissions_mask,
+                    is_media,
+                } => {
+                    let host = origin_host(&origin_url);
+                    let perm_name = permission_label(permissions_mask, is_media);
+                    if let Some(saved_allow) = self.storage.get_site_permission(&host, perm_name) {
+                        self.cef.respond_permission_prompt(
+                            id,
+                            saved_allow,
+                            is_media,
+                            permissions_mask,
+                        );
+                    } else {
+                        self.permission_queue.push_back(PendingPermission {
+                            id,
+                            tab_id,
+                            origin_url,
+                            permissions_mask,
+                            is_media,
+                            remember: true,
+                        });
+                    }
+                }
+                CefEvent::ContextMenuCommand { tab_id, cmd } => match cmd {
+                    ContextCommand::OpenLinkNewTab(url) => actions.push(UiAction::CreateTab {
+                        url,
+                        section: TabSection::Today,
+                        activate: true,
+                        in_split: false,
+                    }),
+                    ContextCommand::OpenLinkSplitView(url) => actions.push(UiAction::CreateTab {
+                        url,
+                        section: TabSection::Today,
+                        activate: true,
+                        in_split: true,
+                    }),
+                    ContextCommand::InspectElement { x, y } => {
+                        if let Some(old_key) = self.devtools_tab_key.take() {
+                            if old_key != tab_id {
+                                self.cef.close_devtools(&old_key);
+                            }
+                        }
+                        let dev_phys = self.devtools_phys_rect(ctx);
+                        self.cef
+                            .open_devtools_at(&tab_id, self.host_hwnd, dev_phys, Some((x, y)));
+                        self.devtools_tab_key = Some(tab_id);
+                    }
+                    ContextCommand::ViewSource(url) => actions.push(UiAction::CreateTab {
+                        url: format!("view-source:{url}"),
+                        section: TabSection::Today,
+                        activate: true,
+                        in_split: false,
+                    }),
+                    ContextCommand::Print => actions.push(UiAction::PrintPage),
+                },
             }
         }
 
@@ -854,6 +1042,22 @@ impl CraniumApp {
                     actions.push(UiAction::SwitchSpace(sp.id.clone()));
                 }
             }
+            PageShortcutAction::Print => actions.push(UiAction::PrintPage),
+            PageShortcutAction::ViewSource => {
+                if let Some(id) = self.active_tab_id() {
+                    if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
+                        if !is_internal_page_url(&t.url) {
+                            actions.push(UiAction::CreateTab {
+                                url: format!("view-source:{}", t.url),
+                                section: TabSection::Today,
+                                activate: true,
+                                in_split: false,
+                            });
+                        }
+                    }
+                }
+            }
+            PageShortcutAction::TogglePrivate => actions.push(UiAction::TogglePrivateMode),
         }
     }
 
@@ -1588,6 +1792,7 @@ impl CraniumApp {
                         let res = resolve_navigation_input(&input, self.settings.search_engine);
                         let internal = is_internal_page_url(&res.url);
                         let cef_key = self.cef_key_for_tab(&tid);
+                        self.tab_errors.remove(&tid);
                         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tid) {
                             t.url = res.url.clone();
                             t.ssl = SslStatus::from_url(&res.url, 0);
@@ -1620,6 +1825,7 @@ impl CraniumApp {
                 }
                 UiAction::Reload { hard } => {
                     if let Some(id) = self.active_tab_id() {
+                        self.tab_errors.remove(&id);
                         let key = self.cef_key_for_tab(&id);
                         self.cef.reload(&key, hard);
                     }
@@ -1639,6 +1845,7 @@ impl CraniumApp {
                     self.cef.go_forward(&key);
                 }
                 UiAction::ReloadPane { tab_id, hard } => {
+                    self.tab_errors.remove(&tab_id);
                     let key = self.cef_key_for_tab(&tab_id);
                     self.cef.reload(&key, hard);
                 }
@@ -1983,26 +2190,7 @@ impl CraniumApp {
                             if let Some(old_key) = self.devtools_tab_key.take() {
                                 self.cef.close_devtools(&old_key);
                             }
-                            let screen = ctx.viewport_rect();
-                            let (sx, sy) = if let Some((cw, ch)) = get_client_size(self.host_hwnd) {
-                                if screen.width() > 1.0 && screen.height() > 1.0 && cw > 0 && ch > 0 {
-                                    (cw as f32 / screen.width(), ch as f32 / screen.height())
-                                } else {
-                                    let p = ctx.pixels_per_point();
-                                    (p, p)
-                                }
-                            } else {
-                                let p = ctx.pixels_per_point();
-                                (p, p)
-                            };
-                            let st = self.last_stage_rect;
-                            let dev_w = self.devtools_width.min((st.width * 0.48).max(260.0));
-                            let dev_phys = CoreRect {
-                                x: (st.x + st.width - dev_w) * sx,
-                                y: st.y * sy,
-                                width: dev_w * sx,
-                                height: st.height.max(120.0) * sy,
-                            };
+                            let dev_phys = self.devtools_phys_rect(ctx);
                             crate::logger::info(&format!("Opening docked DevTools for {key}"));
                             self.cef.open_devtools(&key, self.host_hwnd, dev_phys);
                             self.devtools_tab_key = Some(key);
@@ -2295,6 +2483,53 @@ impl CraniumApp {
                         workspace_dirty = true;
                     }
                 }
+                UiAction::PrintPage => {
+                    if let Some(id) = self.active_tab_id() {
+                        let key = self.cef_key_for_tab(&id);
+                        self.cef.print_page(&key);
+                    }
+                }
+                UiAction::TogglePrivateMode => {
+                    self.is_private_mode = !self.is_private_mode;
+                    self.show_toast(
+                        if self.is_private_mode {
+                            "Private mode active (new tabs isolate cookies)"
+                        } else {
+                            "Private mode off"
+                        },
+                        now_sec,
+                    );
+                }
+                UiAction::RespondJsDialog { id, success, input } => {
+                    if let Some(pos) = self.js_dialog_queue.iter().position(|d| d.id == id) {
+                        self.js_dialog_queue.remove(pos);
+                    }
+                    self.cef.respond_js_dialog(id, success, &input);
+                }
+                UiAction::RespondPermission {
+                    id,
+                    allow,
+                    is_media,
+                    permissions_mask,
+                    origin,
+                    remember,
+                } => {
+                    if let Some(pos) = self.permission_queue.iter().position(|p| p.id == id) {
+                        self.permission_queue.remove(pos);
+                    }
+                    self.cef
+                        .respond_permission_prompt(id, allow, is_media, permissions_mask);
+                    if remember {
+                        let label = permission_label(permissions_mask, is_media);
+                        self.storage.set_site_permission(&origin, label, allow);
+                        self.site_permissions = self.storage.list_site_permissions();
+                    }
+                }
+                UiAction::RevokeSitePermission { origin, permission } => {
+                    self.storage.remove_site_permission(&origin, &permission);
+                    self.site_permissions = self.storage.list_site_permissions();
+                    self.show_toast(format!("Reset {permission} for {origin}"), now_sec);
+                }
             }
         }
 
@@ -2355,12 +2590,15 @@ impl CraniumApp {
                     if is_internal_page_url(&tab.url) {
                         continue;
                     }
-                    let profile_id = self
-                        .spaces
-                        .iter()
-                        .find(|s| s.id == tab.space_id)
-                        .map(|s| s.profile_id.clone())
-                        .unwrap_or_else(|| "default".to_string());
+                    let profile_id = if self.is_private_mode {
+                        "incognito".to_string()
+                    } else {
+                        self.spaces
+                            .iter()
+                            .find(|s| s.id == tab.space_id)
+                            .map(|s| s.profile_id.clone())
+                            .unwrap_or_else(|| "default".to_string())
+                    };
                     let mut rect = pane_rects.get(idx).copied().unwrap_or(CoreRect {
                         x: 260.0,
                         y: 34.0,
@@ -2414,7 +2652,7 @@ impl CraniumApp {
                 let is_blank = visible_ids
                     .get(idx)
                     .and_then(|tid| self.tabs.iter().find(|t| &t.id == tid))
-                    .map(|t| is_internal_page_url(&t.url))
+                    .map(|t| is_internal_page_url(&t.url) || self.tab_errors.contains_key(&t.id))
                     .unwrap_or(true);
                 if !is_blank {
                     if let Some(r_orig) = pane_rects.get(idx) {
@@ -2603,7 +2841,7 @@ impl eframe::App for CraniumApp {
                 actions.push(UiAction::SetOverlay(OverlayKind::None));
             }
         }
-        self.process_cef_events(now_sec, &mut actions);
+        self.process_cef_events(&ctx, now_sec, &mut actions);
         for host_act in take_host_shortcuts() {
             self.dispatch_page_shortcut(host_act, &mut actions);
         }
@@ -2928,8 +3166,9 @@ impl eframe::App for CraniumApp {
             .collect();
         let visible_pane_refs: Vec<&Tab> = visible_pane_tabs.iter().collect();
 
-        // Always keep live webview holes open so webpages remain visible underneath overlays
+        // Always keep live webview holes open unless showing an internal page or load error
         let hide_web_holes = false;
+        let error_tab_ids: Vec<String> = self.tab_errors.keys().cloned().collect();
         // Draw Stage, Sidebar / Top Bar
         draw_viewport_stage(
             ui,
@@ -2943,6 +3182,7 @@ impl eframe::App for CraniumApp {
             active_space_cloned.as_ref(),
             active_tab_cloned.as_ref(),
             &visible_pane_refs,
+            &error_tab_ids,
             &self.bookmarks,
             is_maximized,
             is_fullscreen,
@@ -2954,6 +3194,7 @@ impl eframe::App for CraniumApp {
 
         let command_bar_open = matches!(self.overlay, OverlayKind::CommandBar { .. });
         if layout.sidebar_rect.width > 2.0 && self.settings.tab_layout == TabLayoutMode::Sidebar {
+            self.compact_peek_open = false;
             draw_sidebar(
                 ui,
                 &pal,
@@ -2961,7 +3202,7 @@ impl eframe::App for CraniumApp {
                 self.settings.sidebar_width,
                 self.settings.sidebar_side,
                 self.settings.address_bar_placement,
-                false,
+                self.is_private_mode,
                 command_bar_open,
                 &self.spaces,
                 &self.active_space_id,
@@ -2975,6 +3216,104 @@ impl eframe::App for CraniumApp {
                 &mut self.sidebar_ui,
                 &mut actions,
             );
+        } else if self.settings.tab_layout == TabLayoutMode::Sidebar && self.settings.sidebar_collapsed {
+            // Zen Compact Mode: edge-peek floating sidebar drawer when collapsed
+            let sb_w = self.settings.sidebar_width.clamp(190.0, 340.0);
+            let is_left = self.settings.sidebar_side == cranium_core::SidebarSide::Left;
+            let ptr = ctx.pointer_latest_pos();
+            let trigger_hit = ptr
+                .map(|p| {
+                    if is_left {
+                        p.x <= 6.0 && p.y >= 34.0
+                    } else {
+                        p.x >= screen.width() - 6.0 && p.y >= 34.0
+                    }
+                })
+                .unwrap_or(false);
+            let keep_open = ptr
+                .map(|p| {
+                    if is_left {
+                        p.x <= sb_w + 18.0
+                    } else {
+                        p.x >= screen.width() - sb_w - 18.0
+                    }
+                })
+                .unwrap_or(false)
+                || command_bar_open
+                || egui::Popup::is_any_open(&ctx);
+
+            if trigger_hit {
+                self.compact_peek_open = true;
+            } else if !keep_open {
+                self.compact_peek_open = false;
+            }
+
+            let compact_t = ctx.animate_bool_responsive(
+                egui::Id::unique("zen_compact_peek"),
+                self.compact_peek_open,
+            );
+            if compact_t > 0.02 {
+                let inset = cranium_core::OUTER_INSET;
+                let slide_x = if is_left {
+                    inset - (1.0 - compact_t) * (sb_w + inset)
+                } else {
+                    screen.width() - sb_w - inset + (1.0 - compact_t) * (sb_w + inset)
+                };
+                let drawer_rect = CoreRect {
+                    x: slide_x.round(),
+                    y: (inset + 34.0).round(),
+                    width: sb_w.round(),
+                    height: (screen.height() - inset * 2.0 - 34.0).max(200.0).round(),
+                };
+                let egui_drawer = egui::Rect::from_min_size(
+                    egui::Pos2::new(drawer_rect.x, drawer_rect.y),
+                    egui::vec2(drawer_rect.width, drawer_rect.height),
+                );
+                egui::Area::new(egui::Id::unique("zen_compact_drawer"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui_drawer.min)
+                    .show(&ctx, |drawer_ui| {
+                        let _ = drawer_ui.allocate_exact_size(
+                            egui_drawer.size(),
+                            egui::Sense::hover(),
+                        );
+                        drawer_ui.painter().rect_filled(
+                            egui_drawer,
+                            egui::CornerRadius::same(12),
+                            pal.bg_sidebar,
+                        );
+                        drawer_ui.painter().rect_stroke(
+                            egui_drawer,
+                            egui::CornerRadius::same(12),
+                            egui::Stroke::new(1.0, pal.hairline),
+                            egui::StrokeKind::Inside,
+                        );
+                        draw_sidebar(
+                            drawer_ui,
+                            &pal,
+                            drawer_rect,
+                            sb_w,
+                            self.settings.sidebar_side,
+                            self.settings.address_bar_placement,
+                            self.is_private_mode,
+                            command_bar_open,
+                            &self.spaces,
+                            &self.active_space_id,
+                            &self.profiles,
+                            &self.folders,
+                            &self.tabs,
+                            &self.bookmarks,
+                            &self.downloads,
+                            now_sec,
+                            &mut self.favicons,
+                            &mut self.sidebar_ui,
+                            &mut actions,
+                        );
+                    });
+                crate::ui::record_overlay_cutout(&ctx, egui_drawer, 12.0);
+            }
+        } else {
+            self.compact_peek_open = false;
         }
         if layout.top_bar_rect.height > 2.0 {
             draw_top_bar(
@@ -3029,6 +3368,16 @@ impl eframe::App for CraniumApp {
                     &self.history,
                     &mut self.favicons,
                     &mut self.lib_ui,
+                    &mut actions,
+                );
+            } else if let Some(err) = self.tab_errors.get(&tab.id) {
+                draw_load_error_page(
+                    &ctx,
+                    &pal,
+                    layout.stage_rect,
+                    self.settings.rounded_web_frame,
+                    tab,
+                    err,
                     &mut actions,
                 );
             }
@@ -3089,6 +3438,7 @@ impl eframe::App for CraniumApp {
                 &pal,
                 active_space_cloned.as_ref(),
                 active_tab_cloned.as_ref(),
+                &self.site_permissions,
                 self.settings.tab_layout == TabLayoutMode::Top || self.settings.sidebar_collapsed,
                 self.settings.sidebar_side,
                 &mut actions,
@@ -3127,6 +3477,22 @@ impl eframe::App for CraniumApp {
                 &mut self.space_ui,
                 &mut actions,
             ),
+        }
+
+        if let Some(status) = self.hover_status.as_deref() {
+            draw_hover_status_pill(
+                &ctx,
+                &pal,
+                layout.stage_rect,
+                self.settings.rounded_web_frame,
+                status,
+            );
+        }
+        if let Some(perm) = self.permission_queue.front_mut() {
+            draw_permission_prompt(&ctx, &pal, layout.stage_rect, perm, &mut actions);
+        }
+        if let Some(dlg) = self.js_dialog_queue.front_mut() {
+            draw_js_dialog_modal(&ctx, &pal, layout.stage_rect, dlg, &mut actions);
         }
 
         draw_edge_peek(&ctx, &pal, layout.stage_rect, &self.edge_swipe);

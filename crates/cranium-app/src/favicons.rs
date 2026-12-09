@@ -27,6 +27,7 @@ pub struct FaviconCache {
     sources: HashMap<String, Option<Arc<RgbaImage>>>,
     textures: HashMap<(String, u32), TextureHandle>,
     in_flight: HashSet<String>,
+    seeded_hosts: HashSet<String>,
     tx: Sender<DecodedSource>,
     rx: Receiver<DecodedSource>,
 }
@@ -41,9 +42,90 @@ impl FaviconCache {
             sources: HashMap::new(),
             textures: HashMap::new(),
             in_flight: HashSet::new(),
+            seeded_hosts: HashSet::new(),
             tx,
             rx,
         }
+    }
+
+    /// Accepts native favicon URLs reported by Chromium (`OnFaviconURLChange`),
+    /// upgrading any missing or low-resolution (<64px) favicon with the site's actual SVG/HD icon.
+    pub fn seed_favicon_urls(&mut self, page_url: &str, icon_urls: &[String]) {
+        let Some(host) = Self::host_for_url(page_url) else {
+            return;
+        };
+        if icon_urls.is_empty() || self.seeded_hosts.contains(&host) || self.in_flight.contains(&host) {
+            return;
+        }
+        let already_hd = self
+            .sources
+            .get(&host)
+            .and_then(|o| o.as_ref())
+            .map(|img| img.width() >= 96 && img.height() >= 96)
+            .unwrap_or(false);
+        if already_hd {
+            self.seeded_hosts.insert(host);
+            return;
+        }
+        self.seeded_hosts.insert(host.clone());
+        self.in_flight.insert(host.clone());
+
+        let disk_path = self
+            .cache_dir
+            .join(format!("hd256_{}.png", sanitize_host(&host)));
+        let tx = self.tx.clone();
+        let mut urls: Vec<String> = icon_urls
+            .iter()
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .cloned()
+            .collect();
+        urls.push(format!("https://{host}/apple-touch-icon.png"));
+        let existing_best = self
+            .sources
+            .get(&host)
+            .and_then(|o| o.as_ref())
+            .map(|img| img.width().saturating_mul(img.height()))
+            .unwrap_or(0);
+
+        std::thread::spawn(move || {
+            let agent = ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(4)))
+                .build()
+                .new_agent();
+            let mut best: Option<(Vec<u8>, RgbaImage)> = None;
+            let mut best_area = existing_best;
+            for u in urls {
+                if let Ok(mut resp) = agent.get(&u).call() {
+                    if let Ok(bytes) = resp.body_mut().read_to_vec() {
+                        if let Some(img) = decode_rgba_image(&bytes) {
+                            let area = img.width().saturating_mul(img.height());
+                            if area > best_area {
+                                best_area = area;
+                                best = Some((bytes, img));
+                                if best_area >= 128 * 128 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((_raw, img)) = best {
+                if let Ok(png_out) = std::io::Cursor::new(Vec::new()).pipe_png(&img)
+                {
+                    let _ = fs::write(&disk_path, &png_out);
+                }
+                let _ = tx.send(DecodedSource {
+                    host,
+                    rgba_img: Some(Arc::new(img)),
+                });
+            } else {
+                // Keep existing cached source if any; only clear in_flight cleanly on poll
+                if existing_best == 0 {
+                    let _ = tx.send(DecodedSource { host, rgba_img: None });
+                }
+            }
+        });
     }
 
     pub fn host_for_url(url: &str) -> Option<String> {
@@ -188,11 +270,65 @@ fn sanitize_host(host: &str) -> String {
 }
 
 fn decode_rgba_image(bytes: &[u8]) -> Option<RgbaImage> {
+    // Support vector SVG favicons directly via resvg at crisp 128x128!
+    let trimmed = bytes
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(32)
+        .collect::<Vec<u8>>();
+    if trimmed.starts_with(b"<svg") || trimmed.starts_with(b"<?xml") {
+        if let Ok(s) = std::str::from_utf8(bytes) {
+            if s.contains("<svg") {
+                let opt = resvg::usvg::Options::default();
+                if let Ok(tree) = resvg::usvg::Tree::from_str(s, &opt) {
+                    let px = 128_u32;
+                    if let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(px, px) {
+                        let sx = px as f32 / tree.size().width().max(1.0);
+                        let sy = px as f32 / tree.size().height().max(1.0);
+                        resvg::render(
+                            &tree,
+                            resvg::tiny_skia::Transform::from_scale(sx, sy),
+                            &mut pixmap.as_mut(),
+                        );
+                        let mut rgba = Vec::with_capacity(pixmap.data().len());
+                        for ch in pixmap.data().chunks_exact(4) {
+                            let a = ch[3];
+                            if a == 0 {
+                                rgba.extend_from_slice(&[0, 0, 0, 0]);
+                            } else {
+                                let af = a as f32 / 255.0;
+                                rgba.push(((ch[0] as f32 / af).min(255.0)).round() as u8);
+                                rgba.push(((ch[1] as f32 / af).min(255.0)).round() as u8);
+                                rgba.push(((ch[2] as f32 / af).min(255.0)).round() as u8);
+                                rgba.push(a);
+                            }
+                        }
+                        return RgbaImage::from_raw(px, px, rgba);
+                    }
+                }
+            }
+        }
+    }
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     if img.width() == 0 || img.height() == 0 {
         return None;
     }
     Some(img)
+}
+
+trait PipePng: Sized {
+    fn pipe_png(self, img: &RgbaImage) -> Result<Vec<u8>, ()>;
+}
+
+impl PipePng for std::io::Cursor<Vec<u8>> {
+    fn pipe_png(mut self, img: &RgbaImage) -> Result<Vec<u8>, ()> {
+        let dyn_img = image::DynamicImage::ImageRgba8(img.clone());
+        dyn_img
+            .write_to(&mut self, image::ImageFormat::Png)
+            .map_err(|_| ())?;
+        Ok(self.into_inner())
+    }
 }
 
 fn build_crisp_texture(

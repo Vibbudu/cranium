@@ -15,7 +15,7 @@ use crate::ui::icons::{
 };
 use crate::ui::sidebar_rows::{draw_divider_row, draw_folder_row, draw_split_row, draw_tab_row};
 use crate::ui::space_dock::{draw_active_space_header, draw_space_dock};
-use crate::ui::theme::{font_medium, font_url, CraniumPalette};
+use crate::ui::theme::{font_medium, font_url, snap_px, snap_rect, CraniumPalette};
 
 fn hostname_label(url: &str) -> String {
     if url.is_empty() || url == "about:blank" {
@@ -275,22 +275,35 @@ pub fn draw_sidebar(
     }
     ref_resp.on_hover_text(if is_loading { "Stop" } else { "Reload (Ctrl+R)" });
 
-    // 2. Recessed URL Address Input (`8px` consistent radius, `1px` hairline, `Geist Mono 12px`)
+    // 2. Clean Recessed URL Address Bar (`9px` radius, tonal fill, focus border on hover/active, subtle load bar)
     let pill_w = ui.available_width();
-    let (pill_rect, _) = ui.allocate_exact_size(egui::vec2(pill_w, 32.0), Sense::hover());
+    let (raw_pill_rect, _) = ui.allocate_exact_size(egui::vec2(pill_w, 34.0), Sense::hover());
+    let pill_rect = snap_rect(ui.ctx(), raw_pill_rect);
     let pill_hovered = pointer.map(|p| pill_rect.contains(p)).unwrap_or(false);
-    let border_col = if command_bar_open || pill_hovered {
-        pal.focus_ring
+    let border_stroke = if command_bar_open {
+        Stroke::new(1.2, pal.focus_ring)
+    } else if pill_hovered || !pal.is_dark {
+        Stroke::new(1.0, pal.hairline)
     } else {
-        pal.hairline
+        Stroke::NONE
     };
     ui.painter().rect(
         pill_rect,
-        CornerRadius::same(8),
-        pal.bg_container,
-        Stroke::new(1.0, border_col),
+        CornerRadius::same(9),
+        if pill_hovered { pal.bg_container_high } else { pal.bg_container },
+        border_stroke,
         StrokeKind::Inside,
     );
+    if active_tab.map(|t| t.is_loading).unwrap_or(false) {
+        let prog = active_tab.map(|t| t.progress.clamp(0.08, 0.96)).unwrap_or(0.35);
+        let bar_w = (pill_rect.width() - 16.0).max(8.0) * prog;
+        let bar_r = Rect::from_min_size(
+            Pos2::new(pill_rect.left() + 8.0, pill_rect.bottom() - 2.0),
+            egui::vec2(bar_w, 2.0),
+        );
+        ui.painter()
+            .rect_filled(bar_r, CornerRadius::same(1), pal.accent);
+    }
     let mut pill_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(pill_rect.shrink2(egui::vec2(10.0, 4.0)))
@@ -325,10 +338,10 @@ pub fn draw_sidebar(
     let addr_w = (pill_ui.available_width() - 48.0).max(40.0);
     let (addr_r, addr_resp) = pill_ui.allocate_exact_size(egui::vec2(addr_w, 24.0), Sense::click());
     pill_ui.painter().with_clip_rect(addr_r).text(
-        addr_r.left_center(),
+        Pos2::new(snap_px(pill_ui.ctx(), addr_r.left()), snap_px(pill_ui.ctx(), addr_r.center().y)),
         Align2::LEFT_CENTER,
         url_label,
-        font_url(14.0),
+        font_url(13.5),
         if active_tab.is_some() {
             pal.text_primary
         } else {

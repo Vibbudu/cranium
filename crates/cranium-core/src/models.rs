@@ -339,6 +339,14 @@ pub struct ToastMessage {
     pub expires_at_sec: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SitePermissionRule {
+    pub origin: String,
+    pub permission: String,
+    pub allow: bool,
+    pub updated_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedWorkspace {
     pub spaces: Vec<Space>,
